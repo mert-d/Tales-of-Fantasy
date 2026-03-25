@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fantasy Map Simulator</title>
+    <link rel="stylesheet" href="styles.css">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+</head>
+<body>
+    <!-- Dual-Layer Rendering System -->
+    <div id="canvas-container">
+        <!-- Core WebGL 2.0 Renderer (100k+ Hex Quads, SDF Borders, GPU Particles) -->
+        <canvas id="gl-canvas"></canvas>
+        
+        <!-- Canvas 2D Overlay (Floating Damage Text, Selection Rings) -->
+        <canvas id="overlay-canvas"></canvas>
+    </div>
+
+    <!-- UI Overlay System (HTML/CSS) -->
+    <div id="ui-layer">
+        
+        <!-- Top Right: Map Modes -->
+        <div id="map-modes-panel" class="glass-panel">
+            <button class="mode-btn active" data-mode="0">Terrain</button>
+            <button class="mode-btn" data-mode="1">Political</button>
+            <button class="mode-btn" data-mode="2">Logistics</button>
+            <button class="mode-btn" data-mode="3">Cultural</button>
+            <button class="mode-btn" data-mode="4">Religion</button>
+            <button class="mode-btn" data-mode="5">Economy</button>
+        </div>
+
+        <!-- Left: God-Mode Toolbar -->
+        <div id="toolbar-panel" class="glass-panel">
+            <div class="toolbar-header">GOD TOOLS</div>
+            <button class="tool-btn" data-tool="spawn" title="Spawn New Nation">
+                <span class="icon">👑</span> Spawn Nation
+            </button>
+            <button class="tool-btn" data-tool="meteor" title="Meteor Strike (Cataclysm)">
+                <span class="icon">☄️</span> Meteor
+            </button>
+            <button class="tool-btn" data-tool="mountain" title="Raise Mountains">
+                <span class="icon">⛰️</span> Raise Mountain
+            </button>
+            <button class="tool-btn" data-tool="plague" title="Plague">
+                <span class="icon">🦠</span> Plague
+            </button>
+            <button class="tool-btn" data-tool="famine" title="Famine">
+                <span class="icon">🥀</span> Famine
+            </button>
+            <button class="tool-btn" data-tool="bless" title="Bless">
+                <span class="icon">✨</span> Bless
+            </button>
+            <div class="toolbar-divider" style="margin: 10px 0; border-top: 1px solid rgba(255,255,255,0.2);"></div>
+            <select id="terraform-biome-select" class="tool-select" style="width:100%; margin-bottom: 5px; background: rgba(0,0,0,0.5); color: white; border: 1px solid rgba(255,255,255,0.2); padding: 5px; border-radius: 4px;">
+                <option value="5">Grassland</option>
+                <option value="6">Forest</option>
+                <option value="3">Desert</option>
+                <option value="11">Mountain</option>
+                <option value="12">Swamp</option>
+                <option value="13">Volcanic</option>
+                <option value="10">Snow</option>
+                <option value="14">Magic Forest</option>
+            </select>
+            <button class="tool-btn" data-tool="terraform" title="Terraform Biome">
+                <span class="icon">🌍</span> Terraform
+            </button>
+            <div class="toolbar-divider" style="margin: 10px 0; border-top: 1px solid rgba(255,255,255,0.2);"></div>
+            <button class="tool-btn" data-tool="earthquake" title="Earthquake">
+                <span class="icon">🌋</span> Earthquake
+            </button>
+            <button class="tool-btn" data-tool="eruption" title="Volcanic Eruption">
+                <span class="icon">🔥</span> Eruption
+            </button>
+        </div>
+
+        <!-- Right: Leaderboard -->
+        <div id="leaderboard-panel" class="glass-panel">
+            <div class="leaderboard-header">TOP NATIONS</div>
+            <div id="leaderboard-content">
+                <!-- Populated dynamically -->
+                <div class="nation-row empty">Waiting for data...</div>
+            </div>
+        </div>
+        
+        <!-- Right: Diplomacy Panel (Hidden by default) -->
+        <div id="diplomacy-panel" class="glass-panel hidden">
+            <div class="diplomacy-header">
+                <span id="diplo-nation-name">Nation Name</span>
+                <button id="btn-close-diplo" class="close-btn">✕</button>
+            </div>
+            <div id="diplo-content">
+                <div class="diplo-row">
+                    <span class="label">Status:</span>
+                    <span id="diplo-status" class="diplo-badge bg-neutral">Neutral</span>
+                </div>
+                <div class="diplo-row">
+                    <span class="label">Relation:</span>
+                    <span id="diplo-score">0.0</span>
+                </div>
+                <div class="diplo-row">
+                    <span class="label">Power (Pop & Army):</span>
+                    <div class="power-bar-container">
+                        <div id="diplo-power-us" class="power-bar us" style="width: 50%" title="Us"></div>
+                        <div id="diplo-power-them" class="power-bar them" style="width: 50%" title="Them"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Bottom: Time Controls -->
+        <div id="time-controls-panel" class="glass-panel">
+            <div id="tick-counter">Tick: 0</div>
+            <div id="season-indicator" style="font-size: 13px; color: #aaa; margin-left: 10px;">🌸 Spring</div>
+            <div class="time-buttons">
+                <button class="time-btn" id="btn-pause">⏸</button>
+                <button class="time-btn active" id="btn-play">▶</button>
+                <button class="time-btn" id="btn-speed2">⏩ 2x</button>
+                <button class="time-btn" id="btn-speed5">⏩ 5x</button>
+            </div>
+            
+            <!-- Audio Controls -->
+            <div class="audio-controls">
+                <button id="btn-mute" class="time-btn" title="Toggle Audio">🔊</button>
+                <div class="volume-group">
+                    <label class="vol-label">SFX</label>
+                    <input type="range" id="slider-sfx" min="0" max="100" value="50" class="vol-slider">
+                </div>
+                <div class="volume-group">
+                    <label class="vol-label">Music</label>
+                    <input type="range" id="slider-music" min="0" max="100" value="30" class="vol-slider">
+                </div>
+            </div>
+        </div>
+
+        <!-- Bottom Left: Minimap -->
+        <div id="minimap-container" class="glass-panel">
+            <div class="minimap-header">MAP</div>
+            <!-- Canvas injected by minimap.js -->
+        </div>
+
+        <!-- Floating Tooltip Card -->
+        <div id="tooltip" class="glass-panel hidden">
+            <div id="tt-header">
+                <span id="tt-biome">Grassland</span>
+            </div>
+            <div id="tt-body">
+                <div class="tt-row"><span class="label">Owner:</span> <span id="tt-owner" class="value">Unclaimed</span></div>
+                <div class="tt-row"><span class="label">Population:</span> <span id="tt-pop" class="value">0</span></div>
+                <div class="tt-row"><span class="label">Garrison:</span> <span id="tt-garrison" class="value">0</span></div>
+                <div class="tt-row"><span class="label">Supply Eff:</span> <span id="tt-supply" class="value">0%</span></div>
+                <div class="tt-row hidden"><span class="label">Gold Output:</span> <span id="tt-gold" class="value">0</span></div>
+                <div class="tt-row"><span class="label">Flag:</span> <span id="tt-flags" class="value">0</span></div>
+                <div class="tt-row hidden"><span class="label">🏜️ Drought:</span> <span id="tt-drought" class="value">-</span></div>
+                <div class="tt-row hidden"><span class="label">🦸 Heroes:</span> <span id="tt-heroes" class="value">-</span></div>
+            </div>
+        </div>
+
+    </div>
+
+    <!-- Notification system for errors/messages -->
+    <div id="notification-container"></div>
+
+    <script type="module" src="main.js"></script>
+</body>
+</html>
