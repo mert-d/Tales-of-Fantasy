@@ -5,6 +5,7 @@ import {
     AGENT_CIVILIAN, AGENT_KNIGHT,
     AGENT_MUTANT_JUGGERNAUT, AGENT_MUTANT_STALKER, AGENT_MUTANT_BROOD, MUTANT_SPECS
 } from '../config.js';
+import { polygonAreaAndCentroid } from '../map/navGrid.js';
 
 export class OverlayRenderer {
     constructor(canvas, minimapCanvas) {
@@ -190,35 +191,67 @@ export class OverlayRenderer {
     _drawSanctuaries(ctx, engine) {
         const pulse = 0.5 + 0.5 * Math.sin(this.time * 2.2);
         for (const s of engine.sanctuaries) {
-            const grad = ctx.createRadialGradient(s.x, s.y, 6, s.x, s.y, s.radius);
-            grad.addColorStop(0, 'rgba(82, 196, 138, 0.24)');
-            grad.addColorStop(0.75, 'rgba(103, 199, 226, 0.10)');
-            grad.addColorStop(1, 'rgba(103, 199, 226, 0.0)');
-            ctx.fillStyle = grad;
-            ctx.beginPath();
-            ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
-            ctx.fill();
+            if (s.poly && s.poly.length >= 3) {
+                ctx.beginPath();
+                ctx.moveTo(s.poly[0][0], s.poly[0][1]);
+                for (let i = 1; i < s.poly.length; i++) {
+                    ctx.lineTo(s.poly[i][0], s.poly[i][1]);
+                }
+                ctx.closePath();
 
-            ctx.beginPath();
-            ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
-            ctx.setLineDash([8, 6]);
-            ctx.strokeStyle = `rgba(103, 199, 226, ${0.55 + pulse * 0.25})`;
-            ctx.lineWidth = 2;
-            ctx.stroke();
-            ctx.setLineDash([]);
+                // Soft emerald-cyan tactical zone fill
+                ctx.fillStyle = `rgba(82, 196, 138, ${0.13 + pulse * 0.04})`;
+                ctx.fill();
 
+                // Outer soft glow edge
+                ctx.strokeStyle = `rgba(103, 199, 226, ${0.22 + pulse * 0.12})`;
+                ctx.lineWidth = 6;
+                ctx.lineJoin = 'round';
+                ctx.stroke();
+
+                // Crisp dashed tactical perimeter
+                ctx.setLineDash([10, 6]);
+                ctx.strokeStyle = `rgba(103, 199, 226, ${0.72 + pulse * 0.22})`;
+                ctx.lineWidth = 2.2;
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Corner boundary pins (for clean polygons)
+                if (s.poly.length <= 28) {
+                    ctx.fillStyle = '#52c48a';
+                    ctx.strokeStyle = '#e9fff4';
+                    ctx.lineWidth = 1.2;
+                    for (let i = 0; i < s.poly.length; i++) {
+                        ctx.beginPath();
+                        ctx.arc(s.poly[i][0], s.poly[i][1], 3.1, 0, Math.PI * 2);
+                        ctx.fill();
+                        ctx.stroke();
+                    }
+                }
+            } else {
+                const grad = ctx.createRadialGradient(s.x, s.y, 6, s.x, s.y, s.radius);
+                grad.addColorStop(0, 'rgba(82, 196, 138, 0.24)');
+                grad.addColorStop(0.75, 'rgba(103, 199, 226, 0.10)');
+                grad.addColorStop(1, 'rgba(103, 199, 226, 0.0)');
+                ctx.fillStyle = grad;
+                ctx.beginPath();
+                ctx.arc(s.x, s.y, s.radius, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // Center emblem & label
             ctx.beginPath();
-            ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
+            ctx.arc(s.x, s.y, 5.5, 0, Math.PI * 2);
             ctx.fillStyle = '#52c48a';
             ctx.fill();
             ctx.strokeStyle = '#e9fff4';
-            ctx.lineWidth = 1.5;
+            ctx.lineWidth = 1.4;
             ctx.stroke();
 
             const sLabel = 'KUTSAL SIĞINAK';
             ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
             const sw = ctx.measureText(sLabel).width;
-            const sy = s.y - 22;
+            const sy = s.y - 18;
             ctx.fillStyle = 'rgba(14, 18, 22, 0.85)';
             ctx.fillRect(s.x - sw * 0.5 - 6, sy - 8, sw + 12, 15);
             ctx.fillStyle = '#d8f6ff';
@@ -574,45 +607,164 @@ export class OverlayRenderer {
     }
 
     _drawToolPreview(ctx, engine, uiState) {
-        const { tool, mouseWorld, wallDragStart, hoveredBuilding } = uiState;
+        const { tool, mouseWorld, wallDragStart, wallChain, sanctuaryDraft, hoveredBuilding } = uiState;
         if (!mouseWorld) return;
         const { x, y } = mouseWorld;
         const mods = engine.roguelite.mods;
 
-        if (tool === 'wall' && wallDragStart) {
-            const len = Math.hypot(x - wallDragStart.x, y - wallDragStart.y);
-            const cost = Math.max(COSTS.wallMin, Math.round(len * COSTS.wallPerMeter * mods.wallCostMult));
-            const canAfford = engine.gold >= cost;
+        if (tool === 'wall') {
+            const snap = engine.findSnapWallEndpoint(x, y, 14);
+            const tx = snap.x;
+            const ty = snap.y;
 
-            ctx.beginPath();
-            ctx.moveTo(wallDragStart.x, wallDragStart.y);
-            ctx.lineTo(x, y);
-            ctx.strokeStyle = canAfford ? '#eec56f' : '#e04d42';
-            ctx.lineWidth = 5;
-            ctx.setLineDash([6, 4]);
-            ctx.stroke();
-            ctx.setLineDash([]);
+            if (snap.snapped) {
+                ctx.beginPath();
+                ctx.arc(tx, ty, 8, 0, Math.PI * 2);
+                ctx.strokeStyle = '#eec56f';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
 
-            const mx = (wallDragStart.x + x) * 0.5;
-            const my = (wallDragStart.y + y) * 0.5 - 14;
-            ctx.fillStyle = 'rgba(15, 18, 22, 0.9)';
-            ctx.fillRect(mx - 28, my - 10, 56, 18);
-            ctx.fillStyle = canAfford ? '#eec56f' : '#ff7b72';
-            ctx.font = '700 11px "JetBrains Mono", monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(`${cost}◆`, mx, my - 1);
+            const anchor = (wallChain && wallChain.length > 0)
+                ? { x: wallChain[wallChain.length - 1][0], y: wallChain[wallChain.length - 1][1] }
+                : wallDragStart;
+
+            if (anchor) {
+                const len = Math.hypot(tx - anchor.x, ty - anchor.y);
+                const cost = Math.max(COSTS.wallMin, Math.round(len * COSTS.wallPerMeter * mods.wallCostMult));
+                const canAfford = engine.gold >= cost;
+
+                ctx.beginPath();
+                ctx.moveTo(anchor.x, anchor.y);
+                ctx.lineTo(tx, ty);
+                ctx.strokeStyle = canAfford ? '#eec56f' : '#e04d42';
+                ctx.lineWidth = 5;
+                ctx.setLineDash([6, 4]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                ctx.fillStyle = '#eec56f';
+                ctx.beginPath(); ctx.arc(anchor.x, anchor.y, 4.5, 0, Math.PI * 2); ctx.fill();
+                ctx.beginPath(); ctx.arc(tx, ty, 4, 0, Math.PI * 2); ctx.fill();
+
+                if (len >= 10) {
+                    const mx = (anchor.x + tx) * 0.5;
+                    const my = (anchor.y + ty) * 0.5 - 15;
+                    const badge = `${cost}◆`;
+                    ctx.font = '700 11px "JetBrains Mono", monospace';
+                    const bw = Math.max(48, ctx.measureText(badge).width + 14);
+                    ctx.fillStyle = 'rgba(15, 18, 22, 0.92)';
+                    ctx.fillRect(mx - bw * 0.5, my - 10, bw, 18);
+                    ctx.fillStyle = canAfford ? '#eec56f' : '#ff7b72';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(badge, mx, my - 1);
+                }
+            } else {
+                // Subtle crosshair before starting wall
+                ctx.strokeStyle = 'rgba(238, 197, 111, 0.8)';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.moveTo(tx - 8, ty); ctx.lineTo(tx + 8, ty);
+                ctx.moveTo(tx, ty - 8); ctx.lineTo(tx, ty + 8);
+                ctx.stroke();
+            }
         } else if (tool === 'sanctuary') {
-            const rad = 62 + mods.sanctuaryRadiusBonus;
-            ctx.beginPath();
-            ctx.arc(x, y, rad, 0, Math.PI * 2);
-            ctx.fillStyle = 'rgba(103, 199, 226, 0.14)';
-            ctx.fill();
-            ctx.strokeStyle = '#67c7e2';
-            ctx.lineWidth = 1.8;
-            ctx.setLineDash([6, 5]);
-            ctx.stroke();
-            ctx.setLineDash([]);
+            const pts = sanctuaryDraft || [];
+            if (pts.length === 0) {
+                ctx.strokeStyle = '#67c7e2';
+                ctx.lineWidth = 1.6;
+                ctx.beginPath();
+                ctx.moveTo(x - 9, y); ctx.lineTo(x + 9, y);
+                ctx.moveTo(x, y - 9); ctx.lineTo(x, y + 9);
+                ctx.stroke();
+
+                const tag = 'Sığınak Sınırı Çiz (Tıkla veya Basılı Tut)';
+                ctx.font = '600 10.5px "Plus Jakarta Sans", sans-serif';
+                const tw = ctx.measureText(tag).width + 14;
+                ctx.fillStyle = 'rgba(14, 18, 22, 0.88)';
+                ctx.fillRect(x - tw * 0.5, y - 28, tw, 18);
+                ctx.fillStyle = '#d8f6ff';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(tag, x, y - 19);
+            } else {
+                const closeSnap = pts.length >= 3 && Math.hypot(x - pts[0][0], y - pts[0][1]) <= 18;
+                const previewPoly = closeSnap ? pts : [...pts, [x, y]];
+                const { area } = previewPoly.length >= 3 ? polygonAreaAndCentroid(previewPoly) : { area: 0 };
+                const cost = engine.calcSanctuaryPolygonCost(area);
+                const validArea = area >= 1600;
+                const canAfford = engine.gold >= cost;
+                const isOk = (previewPoly.length < 3) || (validArea && canAfford);
+
+                // Polygon fill preview
+                if (previewPoly.length >= 3) {
+                    ctx.beginPath();
+                    ctx.moveTo(previewPoly[0][0], previewPoly[0][1]);
+                    for (let i = 1; i < previewPoly.length; i++) {
+                        ctx.lineTo(previewPoly[i][0], previewPoly[i][1]);
+                    }
+                    ctx.closePath();
+                    ctx.fillStyle = isOk ? 'rgba(82, 196, 138, 0.20)' : 'rgba(224, 77, 66, 0.18)';
+                    ctx.fill();
+                }
+
+                // Perimeter stroke
+                ctx.beginPath();
+                ctx.moveTo(pts[0][0], pts[0][1]);
+                for (let i = 1; i < pts.length; i++) {
+                    ctx.lineTo(pts[i][0], pts[i][1]);
+                }
+                ctx.lineTo(closeSnap ? pts[0][0] : x, closeSnap ? pts[0][1] : y);
+                if (previewPoly.length >= 3) ctx.closePath();
+                ctx.strokeStyle = isOk ? '#67c7e2' : '#ff7b72';
+                ctx.lineWidth = 2.4;
+                ctx.setLineDash([7, 5]);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                // Vertex pins
+                for (let i = 0; i < pts.length; i++) {
+                    ctx.beginPath();
+                    ctx.arc(pts[i][0], pts[i][1], i === 0 ? 5.2 : 3.5, 0, Math.PI * 2);
+                    ctx.fillStyle = (i === 0 && closeSnap) ? '#52c48a' : '#d8f6ff';
+                    ctx.fill();
+                    ctx.strokeStyle = '#111418';
+                    ctx.lineWidth = 1.3;
+                    ctx.stroke();
+                }
+
+                // Pulsing snap-to-close ring on vertex 0
+                if (pts.length >= 3) {
+                    const pulse = 0.5 + 0.5 * Math.sin(this.time * 7);
+                    ctx.beginPath();
+                    ctx.arc(pts[0][0], pts[0][1], closeSnap ? 14 : 10 + pulse * 3, 0, Math.PI * 2);
+                    ctx.strokeStyle = closeSnap ? '#52c48a' : 'rgba(82, 196, 138, 0.7)';
+                    ctx.lineWidth = closeSnap ? 2.6 : 1.6;
+                    ctx.stroke();
+                }
+
+                // Floating cost/area pill near cursor
+                let label;
+                if (previewPoly.length < 3) {
+                    label = `${pts.length} köşe • Devam et`;
+                } else if (!validArea) {
+                    label = 'Alan çok küçük';
+                } else {
+                    const kArea = (area / 1000).toFixed(1);
+                    label = `${kArea}k m² • ${cost}◆${closeSnap ? ' (Kapat!)' : ''}`;
+                }
+                ctx.font = '700 11px "JetBrains Mono", monospace';
+                const lw = ctx.measureText(label).width + 16;
+                const lx = x;
+                const ly = y - 22;
+                ctx.fillStyle = 'rgba(14, 18, 22, 0.92)';
+                ctx.fillRect(lx - lw * 0.5, ly - 10, lw, 19);
+                ctx.fillStyle = isOk ? '#67c7e2' : '#ff7b72';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(label, lx, ly - 0.5);
+            }
         } else if (tool === 'gate') {
             ctx.beginPath();
             ctx.moveTo(x - 15, y);
@@ -753,10 +905,24 @@ export class OverlayRenderer {
 
         // Sanctuaries on minimap
         for (const s of engine.sanctuaries) {
-            ctx.fillStyle = 'rgba(82, 196, 138, 0.8)';
-            ctx.beginPath();
-            ctx.arc(s.x * sx, s.y * sy, 3.5, 0, Math.PI * 2);
-            ctx.fill();
+            if (s.poly && s.poly.length >= 3) {
+                ctx.beginPath();
+                ctx.moveTo(s.poly[0][0] * sx, s.poly[0][1] * sy);
+                for (let i = 1; i < s.poly.length; i++) {
+                    ctx.lineTo(s.poly[i][0] * sx, s.poly[i][1] * sy);
+                }
+                ctx.closePath();
+                ctx.fillStyle = 'rgba(82, 196, 138, 0.35)';
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(103, 199, 226, 0.9)';
+                ctx.lineWidth = 1.2;
+                ctx.stroke();
+            } else {
+                ctx.fillStyle = 'rgba(82, 196, 138, 0.8)';
+                ctx.beginPath();
+                ctx.arc(s.x * sx, s.y * sy, 3.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
         }
 
         // Sample agents on minimap (fast stride)

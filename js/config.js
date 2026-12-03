@@ -212,8 +212,8 @@ export const META_TALENTS = [
         icon: '◎',
         maxRank: 3,
         baseCost: 25,
-        desc: 'Siviller seviye başına %12 daha hızlı kaçar ve Sığınak çapı +10m büyür.',
-        apply: (m, r) => { m.civSpeedMult *= (1 + r * 0.12); m.sanctuaryRadiusBonus += r * 10; }
+        desc: 'Siviller seviye başına %12 daha hızlı kaçar, Sığınak çizim maliyeti %12 düşer ve başlangıç alanı büyür.',
+        apply: (m, r) => { m.civSpeedMult *= (1 + r * 0.12); m.sanctuaryRadiusBonus += r * 10; m.sanctuaryCostMult *= Math.pow(0.88, r); }
     }
 ];
 
@@ -281,6 +281,8 @@ export const BUILDING_ROLES = {
 // Costs & tactical structures
 export const COSTS = {
     sanctuary: 120,
+    sanctuaryMin: 45,
+    sanctuaryPer100m2: 0.85,
     wallPerMeter: 0.75,
     wallMin: 12,
     gate: 45,
@@ -423,8 +425,8 @@ export const SPELL_SPECS = {
 
 export const TOOL_HINTS = {
     select: 'Haritayı sürükle, garnizonlu binaya tıkla (Yükselt!), Şövalye veya Konvoy seçip yönlendir.',
-    sanctuary: 'Açık alana tıkla: Panikleyen siviller bu Kutsal Sığınağa kaçar (120◆).',
-    wall: 'Binalar veya kıyılar arasına sürükle: Rünik Duvar çekip sokağı kapat.',
+    sanctuary: 'GÜVENLİ BÖLGE ÇİZ: Köşe köşe tıkla (ilk noktaya tıkla / çift tık / Enter kapatır) VEYA basılı tutup serbest çiz! Sağ tık geri alır.',
+    wall: 'ZİNCİRLİ DUVAR: Tıkla-tıkla devamlı duvar çek (köşelere mıknatıslanır, Sağ tık / Enter bitirir) VEYA sürükleyip tek duvar çiz.',
     gate: 'Yola veya duvar hattına tıkla: Siviller/Konvoylar geçer, Zombiler takılır (45◆).',
     mine: 'Sokak veya köprüye tıkla: 3+ zombi veya Mutant basınca patlayan Rünik Mayın (35◆, dost ateşi yok).',
     convoy: 'Yola tıkla: Sıkışan sivilleri toplayıp Sığınağa taşıyan Zırhlı Tahliye Konvoyu (+3◆/sivil, 115◆).',
@@ -494,8 +496,8 @@ export const RELIC_POOL = [
         name: 'Gümüş Tahliye Borusu',
         icon: '📯',
         rarity: 'YAYGIN',
-        desc: 'Siviller %35 daha hızlı kaçar ve Kutsal Sığınak yarıçapı +22m büyür.',
-        apply: (m) => { m.civSpeedMult *= 1.35; m.sanctuaryRadiusBonus += 22; }
+        desc: 'Siviller %35 daha hızlı kaçar, Sığınak çizim maliyeti %30 düşer ve başlangıç alanı büyür.',
+        apply: (m) => { m.civSpeedMult *= 1.35; m.sanctuaryRadiusBonus += 22; m.sanctuaryCostMult *= 0.70; }
     },
     {
         id: 'war_chest',
@@ -604,6 +606,7 @@ export function createBaseModifiers() {
         spellCdMult: 1.0,
         civSpeedMult: 1.0,
         sanctuaryRadiusBonus: 0,
+        sanctuaryCostMult: 1.0,
         bonusStartGold: 0,
         bonusStartMana: 0,
         fireSplashMult: 1.0,

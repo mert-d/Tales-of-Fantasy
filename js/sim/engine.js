@@ -7,6 +7,9 @@ import {
     CIV_CALM, CIV_PANIC, CIV_SHELTERED,
     BUILDING_ROLES, COSTS, GARRISON_SPECS, GARRISON_UPGRADES, SPELL_SPECS
 } from '../config.js';
+import {
+    pointInPolygon, polygonAreaAndCentroid, makeDistrictPolygon, distPointToPolyEdges
+} from '../map/navGrid.js';
 
 const HASH_CELL = 16;
 const HASH_W = Math.ceil(WORLD_W / HASH_CELL); // 100
@@ -161,13 +164,9 @@ export class SimulationEngine {
         } else {
             const sugSanc = mapData.suggestedSanctuary || { x: WORLD_W * 0.5, y: WORLD_H * 0.5 };
             const sSpot = this.nav.findNearestWalkablePoint(sugSanc.x, sugSanc.y, 28);
-            this.sanctuaries.push({
-                id: this._nextId++,
-                x: sSpot.x,
-                y: sSpot.y,
-                radius: 62 + this.roguelite.mods.sanctuaryRadiusBonus,
-                isStarter: true
-            });
+            const starterRad = 64 + this.roguelite.mods.sanctuaryRadiusBonus;
+            const poly = makeDistrictPolygon(sSpot.x, sSpot.y, starterRad);
+            this.sanctuaries.push(this._makeSanctuaryObj(poly, 0, true));
         }
 
         this.rebuildNavigation();
@@ -236,7 +235,13 @@ export class SimulationEngine {
     savePrepSnapshot() {
         this.prepSnapshot = {
             gold: this.gold,
-            sanctuaries: this.sanctuaries.map(s => ({ x: s.x, y: s.y, isStarter: !!s.isStarter })),
+            sanctuaries: this.sanctuaries.map(s => ({
+                x: s.x,
+                y: s.y,
+                poly: s.poly ? s.poly.map(p => [p[0], p[1]]) : null,
+                cost: s.cost || 0,
+                isStarter: !!s.isStarter
+            })),
             walls: this.walls.map(w => ({ x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, isGate: w.isGate, cost: w.cost })),
             mines: this.mines.map(m => ({ x: m.x, y: m.y, radius: m.radius, damage: m.damage, cost: m.cost })),
             convoys: this.convoys.map(c => ({ x: c.x, y: c.y, cost: c.cost })),
@@ -249,12 +254,10 @@ export class SimulationEngine {
         const mods = this.roguelite.mods;
         this.gold = snap.gold;
         for (const s of snap.sanctuaries) {
-            this.sanctuaries.push({
-                id: this._nextId++,
-                x: s.x, y: s.y,
-                radius: 62 + mods.sanctuaryRadiusBonus,
-                isStarter: s.isStarter
-            });
+            const poly = (s.poly && s.poly.length >= 3)
+                ? s.poly.map(p => [p[0], p[1]])
+                : makeDistrictPolygon(s.x, s.y, 64 + mods.sanctuaryRadiusBonus);
+            this.sanctuaries.push(this._makeSanctuaryObj(poly, s.cost || 0, !!s.isStarter));
         }
         for (const w of snap.walls) {
             const len = Math.hypot(w.x2 - w.x1, w.y2 - w.y1);
@@ -316,25 +319,105 @@ export class SimulationEngine {
         return true;
     }
 
-    placeSanctuary(wx, wy) {
-        if (!this.nav.isWalkableForCivilian(wx, wy)) {
-            this._toast('Sığınak bina veya su üstüne kurulamaz.', 'danger');
-            return false;
-        }
-        if (!this._spendGold(COSTS.sanctuary)) {
-            this._toast(`Yeterli Altın yok! (${COSTS.sanctuary}◆ gerekli)`, 'danger');
-            return false;
-        }
-        this.sanctuaries.push({
+    _makeSanctuaryObj(poly, cost = 0, isStarter = false) {
+        const { area, cx, cy, bbox } = polygonAreaAndCentroid(poly);
+        return {
             id: this._nextId++,
-            x: wx, y: wy,
-            radius: 62 + this.roguelite.mods.sanctuaryRadiusBonus,
-            isStarter: false
-        });
+            x: cx,
+            y: cy,
+            poly,
+            bbox,
+            area,
+            radius: Math.max(24, Math.sqrt(area / Math.PI)),
+            cost,
+            isStarter
+        };
+    }
+
+    calcSanctuaryPolygonCost(area) {
+        const mods = this.roguelite.mods;
+        return Math.max(
+            COSTS.sanctuaryMin,
+            Math.round((area / 100) * COSTS.sanctuaryPer100m2 * (mods.sanctuaryCostMult || 1.0))
+        );
+    }
+
+    isPointInSanctuary(wx, wy, sanc, pad = 0) {
+        if (!sanc) return false;
+        if (sanc.poly && sanc.poly.length >= 3 && sanc.bbox) {
+            if (wx < sanc.bbox.minX - pad || wx > sanc.bbox.maxX + pad ||
+                wy < sanc.bbox.minY - pad || wy > sanc.bbox.maxY + pad) {
+                return false;
+            }
+            if (pointInPolygon(wx, wy, sanc.poly)) return true;
+            if (pad > 0) return distPointToPolyEdges(wx, wy, sanc.poly) <= pad;
+            return false;
+        }
+        return Math.hypot(wx - sanc.x, wy - sanc.y) < (sanc.radius + pad);
+    }
+
+    findSnapWallEndpoint(wx, wy, maxDist = 14) {
+        let bestX = wx, bestY = wy, bestD = maxDist, snapped = false;
+        for (const w of this.walls) {
+            const d1 = Math.hypot(wx - w.x1, wy - w.y1);
+            if (d1 < bestD) { bestD = d1; bestX = w.x1; bestY = w.y1; snapped = true; }
+            const d2 = Math.hypot(wx - w.x2, wy - w.y2);
+            if (d2 < bestD) { bestD = d2; bestX = w.x2; bestY = w.y2; snapped = true; }
+        }
+        return { x: bestX, y: bestY, snapped };
+    }
+
+    placeSanctuaryPolygon(rawPoints) {
+        if (!rawPoints || rawPoints.length < 3) {
+            this._toast('Güvenli Bölge oluşturmak için en az 3 köşe çizmelisin.', 'danger');
+            return false;
+        }
+        const poly = rawPoints.map(p => [
+            Math.max(8, Math.min(WORLD_W - 8, p[0])),
+            Math.max(8, Math.min(WORLD_H - 8, p[1]))
+        ]);
+        const { area, cx, cy, bbox } = polygonAreaAndCentroid(poly);
+        if (area < 1600) {
+            this._toast('Çizilen bölge çok küçük! Daha geniş bir alan çevrele.', 'danger');
+            return false;
+        }
+        // Verify at least one walkable street/open cell exists inside polygon
+        let hasWalkable = false;
+        const minGx = Math.max(0, Math.floor(bbox.minX / GRID_CELL));
+        const maxGx = Math.min(GRID_W - 1, Math.ceil(bbox.maxX / GRID_CELL));
+        const minGy = Math.max(0, Math.floor(bbox.minY / GRID_CELL));
+        const maxGy = Math.min(GRID_H - 1, Math.ceil(bbox.maxY / GRID_CELL));
+        outer: for (let gy = minGy; gy <= maxGy; gy++) {
+            const wy = (gy + 0.5) * GRID_CELL;
+            for (let gx = minGx; gx <= maxGx; gx++) {
+                const wx = (gx + 0.5) * GRID_CELL;
+                if (this.nav.isWalkableForCivilian(wx, wy) && pointInPolygon(wx, wy, poly)) {
+                    hasWalkable = true;
+                    break outer;
+                }
+            }
+        }
+        if (!hasWalkable) {
+            this._toast('Güvenli Bölge içinde sivillerin yürüyebileceği sokak/açık alan olmalı!', 'danger');
+            return false;
+        }
+        const cost = this.calcSanctuaryPolygonCost(area);
+        if (!this._spendGold(cost)) {
+            this._toast(`Yeterli Altın yok! (${cost}◆ gerekli)`, 'danger');
+            return false;
+        }
+        const sanc = this._makeSanctuaryObj(poly, cost, false);
+        this.sanctuaries.push(sanc);
         this.rebuildNavigation();
         this.audio.play('build');
-        this.effects.push({ type: 'ring', x: wx, y: wy, r: 8, maxR: 72, life: 0.45, maxLife: 0.45, color: '#67c7e2' });
+        this.effects.push({ type: 'ring', x: cx, y: cy, r: 10, maxR: Math.min(120, sanc.radius), life: 0.5, maxLife: 0.5, color: '#67c7e2' });
+        this._floatText(cx, cy - 10, `Güvenli Bölge (-${cost}◆)`, '#67c7e2');
         return true;
+    }
+
+    placeSanctuary(wx, wy) {
+        const poly = makeDistrictPolygon(wx, wy, 60 + this.roguelite.mods.sanctuaryRadiusBonus);
+        return this.placeSanctuaryPolygon(poly);
     }
 
     placeWall(x1, y1, x2, y2) {
@@ -681,12 +764,13 @@ export class SimulationEngine {
 
         for (let i = this.sanctuaries.length - 1; i >= 0; i--) {
             const s = this.sanctuaries[i];
-            if (Math.hypot(wx - s.x, wy - s.y) < 36) {
+            if (this.isPointInSanctuary(wx, wy, s) || Math.hypot(wx - s.x, wy - s.y) < 28) {
                 if (this.sanctuaries.length <= 1) {
                     this._toast('Şehirde en az 1 Kutsal Sığınak bulunmalı!', 'danger');
                     return false;
                 }
-                const refund = (s.isStarter || isSandbox) ? 0 : Math.round(COSTS.sanctuary * refundRate);
+                const baseCost = s.cost || COSTS.sanctuary;
+                const refund = (s.isStarter || isSandbox) ? 0 : Math.round(baseCost * refundRate);
                 this.gold += refund;
                 this.sanctuaries.splice(i, 1);
                 this.rebuildNavigation();
@@ -1238,7 +1322,7 @@ export class SimulationEngine {
                 let insideSanctuary = null;
                 for (let s = 0; s < this.sanctuaries.length; s++) {
                     const sanc = this.sanctuaries[s];
-                    if (Math.hypot(ax - sanc.x, ay - sanc.y) < sanc.radius - 6) {
+                    if (this.isPointInSanctuary(ax, ay, sanc)) {
                         insideSanctuary = sanc;
                         break;
                     }
@@ -1536,7 +1620,7 @@ export class SimulationEngine {
 
             // Passive repair inside/near sanctuaries
             for (const s of this.sanctuaries) {
-                if (Math.hypot(c.x - s.x, c.y - s.y) < s.radius + 25) {
+                if (this.isPointInSanctuary(c.x, c.y, s, 24)) {
                     c.hp = Math.min(c.maxHp, c.hp + 25 * dt);
                 }
             }
@@ -1581,9 +1665,9 @@ export class SimulationEngine {
             // Check if arriving at Sanctuary with passengers
             if (c.passengers > 0) {
                 for (const s of this.sanctuaries) {
-                    if (Math.hypot(c.x - s.x, c.y - s.y) < s.radius) {
+                    if (this.isPointInSanctuary(c.x, c.y, s)) {
                         const delivered = c.passengers;
-                        this._releaseConvoyPassengers(c, CIV_SHELTERED, s.x, s.y);
+                        this._releaseConvoyPassengers(c, CIV_SHELTERED, c.x, c.y);
                         const reward = delivered * 3;
                         this.gold += reward;
                         c.rescuedTotal += delivered;
@@ -1591,7 +1675,7 @@ export class SimulationEngine {
                         c.rallyX = null;
                         c.rallyY = null;
                         this.audio.play('relic');
-                        this._floatText(s.x, s.y - 16, `+${reward}◆ (${delivered} kurtarıldı!)`, '#52c48a');
+                        this._floatText(c.x, c.y - 16, `+${reward}◆ (${delivered} kurtarıldı!)`, '#52c48a');
                         break;
                     }
                 }

@@ -5,6 +5,114 @@ import {
     CELL_OPEN, CELL_BUILDING, CELL_WATER, CELL_BRIDGE, CELL_WALL, CELL_GATE, CELL_ROAD
 } from '../config.js';
 
+export function pointInPolygon(px, py, poly) {
+    if (!poly || poly.length < 3) return false;
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const xi = poly[i][0], yi = poly[i][1];
+        const xj = poly[j][0], yj = poly[j][1];
+        if (((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-9) + xi)) {
+            inside = !inside;
+        }
+    }
+    return inside;
+}
+
+export function polygonAreaAndCentroid(poly) {
+    if (!poly || poly.length < 3) {
+        return { area: 0, cx: 0, cy: 0, bbox: { minX: 0, maxX: 0, minY: 0, maxY: 0 } };
+    }
+    let signed2 = 0, cxAcc = 0, cyAcc = 0;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+        const [x0, y0] = poly[i];
+        const [x1, y1] = poly[(i + 1) % n];
+        if (x0 < minX) minX = x0;
+        if (x0 > maxX) maxX = x0;
+        if (y0 < minY) minY = y0;
+        if (y0 > maxY) maxY = y0;
+        const cross = x0 * y1 - x1 * y0;
+        signed2 += cross;
+        cxAcc += (x0 + x1) * cross;
+        cyAcc += (y0 + y1) * cross;
+    }
+    const area = Math.abs(signed2) * 0.5;
+    let cx, cy;
+    if (Math.abs(signed2) > 1e-5) {
+        cx = cxAcc / (3 * signed2);
+        cy = cyAcc / (3 * signed2);
+    } else {
+        cx = (minX + maxX) * 0.5;
+        cy = (minY + maxY) * 0.5;
+    }
+    return { area, cx, cy, bbox: { minX, maxX, minY, maxY } };
+}
+
+function _perpDist(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq < 1e-6) return Math.hypot(p[0] - a[0], p[1] - a[1]);
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+}
+
+function _rdp(pts, eps) {
+    if (pts.length <= 2) return pts;
+    let maxD = 0, idx = 0;
+    const first = pts[0], last = pts[pts.length - 1];
+    for (let i = 1; i < pts.length - 1; i++) {
+        const d = _perpDist(pts[i], first, last);
+        if (d > maxD) { maxD = d; idx = i; }
+    }
+    if (maxD > eps) {
+        const left = _rdp(pts.slice(0, idx + 1), eps);
+        const right = _rdp(pts.slice(idx), eps);
+        return left.slice(0, -1).concat(right);
+    }
+    return [first, last];
+}
+
+export function simplifyPolygon(points, epsilon = 6) {
+    if (!points || points.length <= 3) return points ? points.map(p => [p[0], p[1]]) : [];
+    const simplified = _rdp(points, epsilon);
+    // Drop closing duplicate if very close to start
+    if (simplified.length > 3) {
+        const first = simplified[0];
+        const last = simplified[simplified.length - 1];
+        if (Math.hypot(first[0] - last[0], first[1] - last[1]) < epsilon * 1.4) {
+            simplified.pop();
+        }
+    }
+    return simplified;
+}
+
+export function makeDistrictPolygon(cx, cy, radius = 64) {
+    // Chamfered tactical octagonal district around starter landmark
+    const pts = [];
+    const sides = 8;
+    for (let i = 0; i < sides; i++) {
+        const ang = (i / sides) * Math.PI * 2 + Math.PI / 8;
+        const r = radius * (i % 2 === 0 ? 1.04 : 0.94);
+        pts.push([
+            Math.max(12, Math.min(WORLD_W - 12, cx + Math.cos(ang) * r)),
+            Math.max(12, Math.min(WORLD_H - 12, cy + Math.sin(ang) * r))
+        ]);
+    }
+    return pts;
+}
+
+export function distPointToPolyEdges(px, py, poly) {
+    if (!poly || poly.length < 2) return Infinity;
+    let minD = Infinity;
+    const n = poly.length;
+    for (let i = 0; i < n; i++) {
+        const d = _perpDist([px, py], poly[i], poly[(i + 1) % n]);
+        if (d < minD) minD = d;
+    }
+    return minD;
+}
+
 export class NavGrid {
     constructor() {
         const size = GRID_W * GRID_H;
@@ -252,19 +360,45 @@ export class NavGrid {
         const qLen = q.length;
 
         for (const g of goals) {
-            const { gx, gy } = this.worldToGrid(g.x, g.y);
-            // Seed a small 3x3 patch around goal if walkable
-            for (let oy = -1; oy <= 1; oy++) {
-                for (let ox = -1; ox <= 1; ox++) {
-                    const nx = gx + ox, ny = gy + oy;
-                    if (nx < 0 || nx >= GRID_W || ny < 0 || ny >= GRID_H) continue;
-                    const id = ny * GRID_W + nx;
-                    const c = this.cells[id];
-                    if (c === CELL_BUILDING || c === CELL_WATER) continue;
-                    if (distArr[id] > 0) {
-                        distArr[id] = 0;
-                        q[tail] = id;
-                        tail = (tail + 1) % qLen;
+            let seeded = 0;
+            if (g.poly && g.poly.length >= 3 && g.bbox) {
+                const minGx = Math.max(0, Math.floor(g.bbox.minX / GRID_CELL));
+                const maxGx = Math.min(GRID_W - 1, Math.ceil(g.bbox.maxX / GRID_CELL));
+                const minGy = Math.max(0, Math.floor(g.bbox.minY / GRID_CELL));
+                const maxGy = Math.min(GRID_H - 1, Math.ceil(g.bbox.maxY / GRID_CELL));
+                for (let gy = minGy; gy <= maxGy; gy++) {
+                    const wy = (gy + 0.5) * GRID_CELL;
+                    const rowOff = gy * GRID_W;
+                    for (let gx = minGx; gx <= maxGx; gx++) {
+                        const id = rowOff + gx;
+                        const c = this.cells[id];
+                        if (c === CELL_BUILDING || c === CELL_WATER) continue;
+                        const wx = (gx + 0.5) * GRID_CELL;
+                        if (pointInPolygon(wx, wy, g.poly)) {
+                            if (distArr[id] > 0) {
+                                distArr[id] = 0;
+                                q[tail] = id;
+                                tail = (tail + 1) % qLen;
+                            }
+                            seeded++;
+                        }
+                    }
+                }
+            }
+            if (seeded === 0) {
+                const { gx, gy } = this.worldToGrid(g.x, g.y);
+                for (let oy = -1; oy <= 1; oy++) {
+                    for (let ox = -1; ox <= 1; ox++) {
+                        const nx = gx + ox, ny = gy + oy;
+                        if (nx < 0 || nx >= GRID_W || ny < 0 || ny >= GRID_H) continue;
+                        const id = ny * GRID_W + nx;
+                        const c = this.cells[id];
+                        if (c === CELL_BUILDING || c === CELL_WATER) continue;
+                        if (distArr[id] > 0) {
+                            distArr[id] = 0;
+                            q[tail] = id;
+                            tail = (tail + 1) % qLen;
+                        }
                     }
                 }
             }

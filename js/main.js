@@ -7,7 +7,7 @@ import {
 import { AudioEngine } from './audio.js';
 import { OFFLINE_PRESETS } from './map/presets.js';
 import { searchRealWorldPlaces, loadRealWorldCityMap } from './map/osmLoader.js';
-import { NavGrid } from './map/navGrid.js';
+import { NavGrid, simplifyPolygon } from './map/navGrid.js';
 import { SimulationEngine } from './sim/engine.js';
 import { RogueliteRun } from './sim/roguelite.js';
 import { MapCanvasRenderer } from './render/mapCanvas.js';
@@ -110,6 +110,8 @@ const uiState = {
     hoveredBuilding: null,
     selectedBuilding: null,
     wallDragStart: null,
+    wallChain: [],
+    sanctuaryDraft: [],
     selectedSquadId: null,
     selectedConvoyId: null,
     currentMapData: null,
@@ -192,6 +194,8 @@ function setDockTab(tabName) {
 function setTool(toolName) {
     uiState.tool = toolName;
     uiState.wallDragStart = null;
+    uiState.wallChain = [];
+    uiState.sanctuaryDraft = [];
     hideUpgradePopover();
     if (toolName !== 'select') {
         uiState.selectedSquadId = null;
@@ -760,8 +764,35 @@ function bindEvents() {
                 uiState.paused = !uiState.paused;
                 updateSpeedUI();
             }
-        } else if (e.code === 'Escape') setTool('select');
-        else if (e.code === 'KeyQ') setTool('sanctuary');
+        } else if (e.code === 'Enter') {
+            if (uiState.tool === 'sanctuary' && uiState.sanctuaryDraft.length >= 3) {
+                e.preventDefault();
+                engine.placeSanctuaryPolygon(uiState.sanctuaryDraft);
+                uiState.sanctuaryDraft = [];
+            } else if (uiState.tool === 'wall' && uiState.wallChain.length > 0) {
+                e.preventDefault();
+                uiState.wallChain = [];
+                uiState.wallDragStart = null;
+            }
+        } else if (e.code === 'Backspace') {
+            if (uiState.tool === 'sanctuary' && uiState.sanctuaryDraft.length > 0) {
+                e.preventDefault();
+                uiState.sanctuaryDraft.pop();
+            } else if (uiState.tool === 'wall' && uiState.wallChain.length > 0) {
+                e.preventDefault();
+                uiState.wallChain = [];
+                uiState.wallDragStart = null;
+            }
+        } else if (e.code === 'Escape') {
+            if (uiState.sanctuaryDraft.length > 0) {
+                uiState.sanctuaryDraft = [];
+            } else if (uiState.wallChain.length > 0) {
+                uiState.wallChain = [];
+                uiState.wallDragStart = null;
+            } else {
+                setTool('select');
+            }
+        } else if (e.code === 'KeyQ') setTool('sanctuary');
         else if (e.code === 'KeyE') setTool('wall');
         else if (e.code === 'KeyR') setTool('gate');
         else if (e.code === 'KeyG') setTool('mine');
@@ -787,6 +818,9 @@ function bindEvents() {
     let panStartX = 0, panStartY = 0;
     let leftDownPos = null;
     let rightDownPos = null;
+    let sanctuaryDown = null;
+    let lastSanctuaryClick = { time: 0, sx: 0, sy: 0 };
+    let wallDown = null;
 
     overlayCanvas.addEventListener('mousedown', (e) => {
         audio.init();
@@ -852,9 +886,20 @@ function bindEvents() {
                 panStartY = e.clientY;
                 viewport.classList.add('cursor-grabbing');
             } else if (uiState.tool === 'wall') {
-                uiState.wallDragStart = { x: world.x, y: world.y };
+                const snap = engine.findSnapWallEndpoint(world.x, world.y, 14);
+                wallDown = { sx: e.clientX, sy: e.clientY, wx: snap.x, wy: snap.y, dragged: false };
+                if (uiState.wallChain.length === 0) {
+                    uiState.wallDragStart = { x: snap.x, y: snap.y };
+                }
             } else if (uiState.tool === 'sanctuary') {
-                engine.placeSanctuary(world.x, world.y);
+                const pts = uiState.sanctuaryDraft;
+                if (pts.length >= 3 && Math.hypot(world.x - pts[0][0], world.y - pts[0][1]) <= 18) {
+                    engine.placeSanctuaryPolygon(pts);
+                    uiState.sanctuaryDraft = [];
+                    sanctuaryDown = null;
+                    return;
+                }
+                sanctuaryDown = { sx: e.clientX, sy: e.clientY, wx: world.x, wy: world.y, isFreehand: false };
             } else if (uiState.tool === 'gate') {
                 engine.placeGate(world.x, world.y, 0);
             } else if (uiState.tool === 'mine') {
@@ -900,6 +945,24 @@ function bindEvents() {
             uiState.mouseWorld = world;
             uiState.hoveredBuilding = navGrid.findBuildingAt(world.x, world.y);
             updateHoverTooltip(e.clientX, e.clientY, uiState.hoveredBuilding);
+
+            if (sanctuaryDown && uiState.tool === 'sanctuary') {
+                if (!sanctuaryDown.isFreehand && Math.hypot(e.clientX - sanctuaryDown.sx, e.clientY - sanctuaryDown.sy) > 10) {
+                    sanctuaryDown.isFreehand = true;
+                    uiState.sanctuaryDraft = [[sanctuaryDown.wx, sanctuaryDown.wy], [world.x, world.y]];
+                } else if (sanctuaryDown.isFreehand) {
+                    const last = uiState.sanctuaryDraft[uiState.sanctuaryDraft.length - 1];
+                    if (!last || Math.hypot(world.x - last[0], world.y - last[1]) >= 12) {
+                        uiState.sanctuaryDraft.push([world.x, world.y]);
+                    }
+                }
+            }
+
+            if (wallDown && uiState.tool === 'wall') {
+                if (Math.hypot(e.clientX - wallDown.sx, e.clientY - wallDown.sy) > 10) {
+                    wallDown.dragged = true;
+                }
+            }
         } else {
             uiState.hoveredBuilding = null;
             document.getElementById('hover-tooltip').classList.add('hidden');
@@ -920,21 +983,75 @@ function bindEvents() {
             }
             if (e.button === 2 && rightDownPos && !uiState.editorMode) {
                 const moved = Math.hypot(e.clientX - rightDownPos.x, e.clientY - rightDownPos.y);
-                if (moved < 6 && uiState.tool !== 'select') {
-                    setTool('select');
+                if (moved < 6) {
+                    if (uiState.tool === 'sanctuary' && uiState.sanctuaryDraft.length > 0) {
+                        uiState.sanctuaryDraft.pop();
+                    } else if (uiState.tool === 'wall' && uiState.wallChain.length > 0) {
+                        uiState.wallChain = [];
+                        uiState.wallDragStart = null;
+                    } else if (uiState.tool !== 'select') {
+                        setTool('select');
+                    }
                 }
             }
             leftDownPos = null;
             rightDownPos = null;
         }
 
-        if (e.button === 0 && uiState.wallDragStart) {
-            const end = camera.screenToWorld(e.clientX, e.clientY);
-            if (uiState.editorMode && uiState.tool === 'ed_bridge') {
-                engine.editorAddBridge(uiState.wallDragStart.x, uiState.wallDragStart.y, end.x, end.y);
-            } else if (uiState.tool === 'wall') {
-                engine.placeWall(uiState.wallDragStart.x, uiState.wallDragStart.y, end.x, end.y);
+        if (e.button === 0 && sanctuaryDown && uiState.tool === 'sanctuary') {
+            if (sanctuaryDown.isFreehand) {
+                const simplified = simplifyPolygon(uiState.sanctuaryDraft, 6);
+                engine.placeSanctuaryPolygon(simplified);
+                uiState.sanctuaryDraft = [];
+            } else {
+                const now = performance.now();
+                const isDbl = (now - lastSanctuaryClick.time) < 320 &&
+                    Math.hypot(e.clientX - lastSanctuaryClick.sx, e.clientY - lastSanctuaryClick.sy) < 12;
+                if (isDbl && uiState.sanctuaryDraft.length >= 3) {
+                    engine.placeSanctuaryPolygon(uiState.sanctuaryDraft);
+                    uiState.sanctuaryDraft = [];
+                    lastSanctuaryClick = { time: 0, sx: 0, sy: 0 };
+                } else {
+                    uiState.sanctuaryDraft.push([sanctuaryDown.wx, sanctuaryDown.wy]);
+                    lastSanctuaryClick = { time: now, sx: e.clientX, sy: e.clientY };
+                }
             }
+            sanctuaryDown = null;
+        }
+
+        if (e.button === 0 && wallDown && uiState.tool === 'wall') {
+            const end = camera.screenToWorld(e.clientX, e.clientY);
+            const snapEnd = engine.findSnapWallEndpoint(end.x, end.y, 14);
+            if (wallDown.dragged && uiState.wallChain.length === 0) {
+                engine.placeWall(wallDown.wx, wallDown.wy, snapEnd.x, snapEnd.y);
+                uiState.wallDragStart = null;
+                uiState.wallChain = [];
+            } else {
+                if (uiState.wallChain.length === 0) {
+                    uiState.wallChain = [[wallDown.wx, wallDown.wy]];
+                    uiState.wallDragStart = null;
+                } else {
+                    const prev = uiState.wallChain[uiState.wallChain.length - 1];
+                    if (Math.hypot(snapEnd.x - prev[0], snapEnd.y - prev[1]) >= 12) {
+                        if (engine.placeWall(prev[0], prev[1], snapEnd.x, snapEnd.y)) {
+                            const first = uiState.wallChain[0];
+                            if (uiState.wallChain.length >= 2 && Math.hypot(snapEnd.x - first[0], snapEnd.y - first[1]) <= 14) {
+                                uiState.wallChain = [];
+                            } else {
+                                uiState.wallChain.push([snapEnd.x, snapEnd.y]);
+                            }
+                        }
+                    } else {
+                        uiState.wallChain = [];
+                    }
+                }
+            }
+            wallDown = null;
+        }
+
+        if (e.button === 0 && uiState.editorMode && uiState.tool === 'ed_bridge' && uiState.wallDragStart) {
+            const end = camera.screenToWorld(e.clientX, e.clientY);
+            engine.editorAddBridge(uiState.wallDragStart.x, uiState.wallDragStart.y, end.x, end.y);
             uiState.wallDragStart = null;
         }
     });
