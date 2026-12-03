@@ -1,0 +1,10 @@
+{
+  "name": "tales-of-fantasy",
+  "version": "1.0.0",
+  "description": "Real-world map Fantasy Zombie Defense Roguelite inspired by Zombies Aren't Real",
+  "private": true,
+  "scripts": {
+    "dev": "npx --yes serve -l 8080 .",
+    "start": "python3 -m http.server 8080"
+  }
+}

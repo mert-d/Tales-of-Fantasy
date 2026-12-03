@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tales of Fantasy — Gerçek Dünya Zombi Savunma Roguelite</title>
+    <meta name="description" content="Gerçek dünya şehir haritalarında fantastik birlikler, tahliye konvoyları, rünik duvarlar ve büyülerle dinamik mutasyon geçiren zombi salgınını durdur." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="styles/main.css" />
+</head>
+<body>
+    <!-- Fullscreen Layered Canvas Viewport -->
+    <main id="viewport" aria-label="Oyun Haritası">
+        <canvas id="map-canvas"></canvas>
+        <canvas id="dots-canvas"></canvas>
+        <canvas id="overlay-canvas"></canvas>
+    </main>
+
+    <!-- HUD Layer -->
+    <div id="hud-layer">
+
+        <!-- Top Tactical Bar -->
+        <header id="top-bar" class="hud-panel">
+            <div class="top-left">
+                <button id="btn-open-maps" class="city-selector-btn" title="Şehir, Komutan & Zorluk Seç">
+                    <span class="city-pin" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.5-7-11a7 7 0 1 1 14 0c0 5.5-7 11-7 11z"/><circle cx="12" cy="10" r="2.5"/></svg>
+                    </span>
+                    <div class="city-meta">
+                        <span id="hud-city-name" class="city-name">İstanbul — Haliç &amp; Yarımada</span>
+                        <span id="hud-stage-label" class="stage-label">AŞAMA 1 • HAZIRLIK</span>
+                    </div>
+                </button>
+            </div>
+
+            <!-- Center Population & Contagion Bar -->
+            <div class="top-center">
+                <div class="stat-strip">
+                    <div class="stat-cell" title="Sığınakta veya Konvoyda Güvende Olan Siviller">
+                        <span class="dot-legend dot-saved"></span>
+                        <span class="stat-label">GÜVENDE</span>
+                        <span id="stat-saved" class="stat-val mono">0</span>
+                    </div>
+                    <div class="stat-cell" title="Sokaktaki Siviller">
+                        <span class="dot-legend dot-civ"></span>
+                        <span class="stat-label">SİVİL</span>
+                        <span id="stat-civs" class="stat-val mono">0</span>
+                    </div>
+                    <div class="stat-cell" title="Aktif Zombi Sayısı">
+                        <span class="dot-legend dot-zombie"></span>
+                        <span class="stat-label">ZOMBİ</span>
+                        <span id="stat-zombies" class="stat-val mono danger">0</span>
+                    </div>
+                    <div class="stat-cell" title="Temizlenen Zombi">
+                        <span class="stat-label">TEMİZLENEN</span>
+                        <span id="stat-kills" class="stat-val mono muted">0</span>
+                    </div>
+                </div>
+                <div class="contagion-bar" aria-label="Nüfus Durumu">
+                    <div id="bar-saved" class="cbar-seg cbar-saved" style="width: 0%"></div>
+                    <div id="bar-civs" class="cbar-seg cbar-civs" style="width: 100%"></div>
+                    <div id="bar-zombies" class="cbar-seg cbar-zombies" style="width: 0%"></div>
+                </div>
+            </div>
+
+            <!-- Right Resources, Meta-Talents, Editor & Speed -->
+            <div class="top-right">
+                <div class="resource-pill gold-pill" title="Savunma Altını">
+                    <span class="res-icon">◆</span>
+                    <span id="stat-gold" class="res-val mono">640</span>
+                </div>
+                <div class="resource-pill mana-pill" title="Büyü Manası (Zombi kestikçe dolur)">
+                    <span class="res-icon">✦</span>
+                    <span id="stat-mana" class="res-val mono">65</span>
+                </div>
+
+                <button id="btn-open-talents" class="nav-pill-btn shard-pill" title="Kalıcı Ruh Kristali Yetenek Ağacı">
+                    <span class="res-icon">✧</span>
+                    <span id="stat-shards" class="mono">40</span>
+                    <span class="pill-lbl">Yetenek</span>
+                </button>
+
+                <button id="btn-toggle-editor" class="nav-pill-btn" title="Senaryo & Harita Editörünü Aç / Kapat">
+                    <span>✎</span>
+                    <span class="pill-lbl">Editör</span>
+                </button>
+
+                <div class="speed-group" role="group" aria-label="Oyun Hızı">
+                    <button id="btn-pause" class="icon-btn" title="Duraklat (Space)">❚❚</button>
+                    <button id="btn-speed-1" class="icon-btn active" title="Normal Hız">1×</button>
+                    <button id="btn-speed-2" class="icon-btn" title="2× Hız">2×</button>
+                    <button id="btn-speed-4" class="icon-btn" title="4× Hız">4×</button>
+                </div>
+
+                <button id="btn-mute" class="icon-btn" title="Sesi Aç / Kapat">🔊</button>
+                <button id="btn-help" class="icon-btn" title="Kontroller ve Kurallar">?</button>
+            </div>
+        </header>
+
+        <!-- Active Commander & Relics Strip -->
+        <aside id="relics-strip" aria-label="Aktif Komutan ve Yadigarlar"></aside>
+
+        <!-- Building / Hover Inspector Tooltip -->
+        <div id="hover-tooltip" class="hud-panel hidden">
+            <div id="tt-title" class="tt-title">Bina</div>
+            <div id="tt-role" class="tt-role">Şehir Yapısı</div>
+            <div id="tt-bonus" class="tt-bonus"></div>
+            <div id="tt-garrison" class="tt-garrison"></div>
+        </div>
+
+        <!-- Garrison Upgrade Popover -->
+        <div id="upgrade-popover" class="hud-panel hidden">
+            <div class="up-header">
+                <span id="up-name" class="up-name">Elf Okçuları</span>
+                <span id="up-level" class="up-level mono">SV.1</span>
+            </div>
+            <div id="up-desc" class="up-desc">Sonraki seviye: +%40 Hasar, +%14 Menzil</div>
+            <div class="up-actions">
+                <button id="btn-do-upgrade" class="btn-gold-sm">Yükselt (85◆)</button>
+                <button id="btn-do-sell" class="btn-danger-sm">Kaldır</button>
+                <button id="btn-close-up" class="close-x-sm">✕</button>
+            </div>
+        </div>
+
+        <!-- Sandbox Extra Spawn Pill -->
+        <button id="btn-sandbox-horde" class="sandbox-btn hidden" title="Haritaya anında +45 zombi ekle">
+            ☠ +45 Zombi Çağır
+        </button>
+
+        <!-- Contextual Instruction Banner -->
+        <div id="action-hint" class="action-hint hidden"></div>
+
+        <!-- Bottom Command Dock (Play Mode — Tabbed for Zero Overflow!) -->
+        <section id="bottom-dock" class="hud-panel" aria-label="Komuta Paneli">
+            <div class="dock-section">
+                <div class="dock-tabs">
+                    <button class="dock-tab active" data-tab="infra">YAPI &amp; TAHLİYE</button>
+                    <button class="dock-tab" data-tab="towers">KULE &amp; BİRLİK</button>
+                </div>
+
+                <!-- Tab 1: Structures, Mines & Evac Convoys -->
+                <div class="tool-row" id="tab-infra">
+                    <button class="tool-btn active" data-tool="select" title="Haritada Gezin / Bina Yükselt / Konvoy & Şövalye Yönlendir (Esc)">
+                        <span class="hotkey">ESC</span>
+                        <span class="tool-glyph">❖</span>
+                        <span class="tool-name">Seç / Gez</span>
+                        <span class="tool-cost muted">Yükselt</span>
+                    </button>
+                    <button class="tool-btn" data-tool="sanctuary" title="Sivillerin kaçacağı Kutsal Sığınak (Q)">
+                        <span class="hotkey">Q</span>
+                        <span class="tool-glyph glyph-cyan">◎</span>
+                        <span class="tool-name">Sığınak</span>
+                        <span class="tool-cost mono">120◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="wall" title="Binalar arasına sürükleyerek Rünik Duvar çek (E)">
+                        <span class="hotkey">E</span>
+                        <span class="tool-glyph glyph-gold">▬</span>
+                        <span class="tool-name">Duvar Çek</span>
+                        <span class="tool-cost mono">8◆/m</span>
+                    </button>
+                    <button class="tool-btn" data-tool="gate" title="Siviller/Konvoylar geçer, Zombiler takılır (R)">
+                        <span class="hotkey">R</span>
+                        <span class="tool-glyph glyph-green">⛩</span>
+                        <span class="tool-name">Kutsal Kapı</span>
+                        <span class="tool-cost mono">45◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="mine" title="Sokak veya köprüye Rünik Patlayıcı Mayın kur (G)">
+                        <span class="hotkey">G</span>
+                        <span class="tool-glyph glyph-ember">💣</span>
+                        <span class="tool-name">Rün Mayın</span>
+                        <span class="tool-cost mono" id="cost-tool-mine">35◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="convoy" title="Sıkışan sivilleri toplayıp Sığınağa taşıyan Zırhlı Konvoy (T)">
+                        <span class="hotkey">T</span>
+                        <span class="tool-glyph glyph-cyan">🚐</span>
+                        <span class="tool-name">Konvoy</span>
+                        <span class="tool-cost mono">115◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="demolish" title="Yapı/Garnizon/Konvoy kaldır ve Altın iade al (X)">
+                        <span class="hotkey">X</span>
+                        <span class="tool-glyph glyph-danger">✕</span>
+                        <span class="tool-name">Kaldır</span>
+                        <span class="tool-cost muted">İade</span>
+                    </button>
+                </div>
+
+                <!-- Tab 2: Fantasy Building Garrisons & Mobile Knights -->
+                <div class="tool-row hidden" id="tab-towers">
+                    <button class="tool-btn" data-tool="select" title="Haritada Gezin / Bina Yükselt (Esc)">
+                        <span class="hotkey">ESC</span>
+                        <span class="tool-glyph">❖</span>
+                        <span class="tool-name">Seç / Gez</span>
+                        <span class="tool-cost muted">Yükselt</span>
+                    </button>
+                    <button class="tool-btn" data-tool="archer" title="Gerçek binaya tıkla: Uzun menzilli Elf Okçuları (1)">
+                        <span class="hotkey">1</span>
+                        <span class="tool-glyph glyph-emerald">➶</span>
+                        <span class="tool-name">Elf Okçu</span>
+                        <span class="tool-cost mono">70◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="fire_mage" title="Gerçek binaya tıkla: Ateş Büyücüsü — Buz ile KOMBO! (2)">
+                        <span class="hotkey">2</span>
+                        <span class="tool-glyph glyph-ember">✹</span>
+                        <span class="tool-name">Ateş Büyü</span>
+                        <span class="tool-cost mono">110◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="frost_mage" title="Gerçek binaya tıkla: Buz Büyücüsü — Ateş/Yıldırım KOMBO! (3)">
+                        <span class="hotkey">3</span>
+                        <span class="tool-glyph glyph-frost">❄</span>
+                        <span class="tool-name">Buz Büyü</span>
+                        <span class="tool-cost mono">90◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="lightning" title="Gerçek binaya tıkla: Zincirleme Yıldırım Kulesi — Buz ile KOMBO! (5)">
+                        <span class="hotkey">5</span>
+                        <span class="tool-glyph glyph-cyan">⚡</span>
+                        <span class="tool-name">Yıldırım</span>
+                        <span class="tool-cost mono">130◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="trebuchet" title="Gerçek binaya tıkla: Dev menzilli Kutsal Mancınık (6)">
+                        <span class="hotkey">6</span>
+                        <span class="tool-glyph glyph-gold">🪨</span>
+                        <span class="tool-name">Mancınık</span>
+                        <span class="tool-cost mono">145◆</span>
+                    </button>
+                    <button class="tool-btn" data-tool="knights" title="Sokağa tıkla: 6 kişilik mobil Şövalye Mangası (4)">
+                        <span class="hotkey">4</span>
+                        <span class="tool-glyph glyph-royal">⚔</span>
+                        <span class="tool-name">Şövalye</span>
+                        <span class="tool-cost mono">100◆</span>
+                    </button>
+                </div>
+            </div>
+
+            <div class="dock-divider"></div>
+
+            <!-- Active Fantasy Spells -->
+            <div class="dock-section">
+                <div class="dock-heading">SAVAŞ BÜYÜLERİ (CANLI)</div>
+                <div class="tool-row">
+                    <button class="tool-btn spell-btn" data-tool="spell_dragon" id="btn-spell-dragon" title="Ejderha seçili dairede dönerek alev kusar (Z)">
+                        <span class="hotkey">Z</span>
+                        <span class="tool-glyph glyph-ember">🐉</span>
+                        <span class="tool-name">Ejderha</span>
+                        <span class="tool-cost mana mono" id="cost-spell-dragon">45✦</span>
+                        <div class="cooldown-mask" id="cd-dragon"></div>
+                    </button>
+                    <button class="tool-btn spell-btn" data-tool="spell_frost" id="btn-spell-frost" title="Geniş alandaki tüm zombileri 5sn dondurur (C)">
+                        <span class="hotkey">C</span>
+                        <span class="tool-glyph glyph-frost">✦</span>
+                        <span class="tool-name">Buz Fırtına</span>
+                        <span class="tool-cost mana mono">30✦</span>
+                        <div class="cooldown-mask" id="cd-frost"></div>
+                    </button>
+                    <button class="tool-btn spell-btn" data-tool="spell_holy" id="btn-spell-holy" title="Duvar/Şövalye/Konvoy iyileştirir ve zombileri püskürtür (B)">
+                        <span class="hotkey">B</span>
+                        <span class="tool-glyph glyph-gold">☀</span>
+                        <span class="tool-name">Kalkan</span>
+                        <span class="tool-cost mana mono">35✦</span>
+                        <div class="cooldown-mask" id="cd-holy"></div>
+                    </button>
+                    <button class="tool-btn spell-btn" data-tool="spell_meteor" id="btn-spell-meteor" title="Devasa Güneş Meteoru! Köprüleri YIKABİLİR — Sivillere dikkat! (V)">
+                        <span class="hotkey">V</span>
+                        <span class="tool-glyph glyph-danger">☄</span>
+                        <span class="tool-name">Meteor</span>
+                        <span class="tool-cost mana mono">70✦</span>
+                        <div class="cooldown-mask" id="cd-meteor"></div>
+                    </button>
+                </div>
+            </div>
+
+            <div class="dock-divider"></div>
+
+            <!-- Phase CTA -->
+            <div class="dock-cta">
+                <button id="btn-start-outbreak" class="primary-cta">
+                    <span class="cta-main">SALGINI BAŞLAT</span>
+                    <span class="cta-sub">Plan hazır olduğunda tıkla</span>
+                </button>
+                <button id="btn-retry-plan" class="secondary-cta hidden" title="Aynı haritada hazırlık planına geri dön">
+                    <span class="cta-main">PLANI DÜZENLE</span>
+                    <span class="cta-sub">Hazırlığa dön &amp; yeniden dene</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- Scenario & Map Editor Dock (Shown only in Editor Mode) -->
+        <section id="editor-dock" class="hud-panel hidden" aria-label="Harita Editörü">
+            <div class="dock-section">
+                <div class="dock-heading">SENARYO &amp; HARİTA EDİTÖRÜ</div>
+                <div class="tool-row">
+                    <button class="tool-btn ed-tool-btn active" data-tool="ed_rift">
+                        <span class="tool-glyph glyph-danger">◉</span>
+                        <span class="tool-name">Salgın Yeri</span>
+                        <span class="tool-cost muted">Ekle/Sil</span>
+                    </button>
+                    <button class="tool-btn ed-tool-btn" data-tool="ed_building">
+                        <span class="tool-glyph glyph-gold">▣</span>
+                        <span class="tool-name">Bina Ekle</span>
+                        <span class="tool-cost muted">Tıkla</span>
+                    </button>
+                    <select id="ed-building-role" class="ed-select" title="Eklenecek bina türü">
+                        <option value="standard">Standart Bina</option>
+                        <option value="academy">Büyü Akademisi</option>
+                        <option value="temple">Şifa Tapınağı</option>
+                        <option value="shrine">Kadim Sunak</option>
+                        <option value="market">Hazine &amp; Pazar</option>
+                    </select>
+                    <button class="tool-btn ed-tool-btn" data-tool="ed_bridge">
+                        <span class="tool-glyph glyph-emerald">═</span>
+                        <span class="tool-name">Köprü Çek</span>
+                        <span class="tool-cost muted">Sürükle</span>
+                    </button>
+                    <button class="tool-btn ed-tool-btn" data-tool="ed_water">
+                        <span class="tool-glyph glyph-frost">≈</span>
+                        <span class="tool-name">Su Ekle</span>
+                        <span class="tool-cost muted">Tıkla</span>
+                    </button>
+                    <button class="tool-btn ed-tool-btn" data-tool="ed_erase">
+                        <span class="tool-glyph glyph-danger">✕</span>
+                        <span class="tool-name">Sil</span>
+                        <span class="tool-cost muted">Tıkla</span>
+                    </button>
+                    <button id="btn-open-json" class="tool-btn">
+                        <span class="tool-glyph">{}</span>
+                        <span class="tool-name">JSON</span>
+                        <span class="tool-cost muted">Aktar</span>
+                    </button>
+                </div>
+            </div>
+            <div class="dock-divider"></div>
+            <div class="dock-cta">
+                <button id="btn-play-custom" class="primary-cta">
+                    <span class="cta-main">SENARYOYU OYNA</span>
+                    <span class="cta-sub">Editörden çık &amp; başla</span>
+                </button>
+            </div>
+        </section>
+
+        <!-- Bottom-Right Minimap -->
+        <aside id="minimap-panel" class="hud-panel" aria-label="Mini Harita">
+            <canvas id="minimap-canvas" width="200" height="150"></canvas>
+            <div class="minimap-footer">
+                <span id="fps-counter" class="mono">60 FPS</span>
+                <span id="agent-counter" class="mono">0 nokta</span>
+            </div>
+        </aside>
+
+        <!-- Toast Notifications -->
+        <div id="toast-container" aria-live="polite"></div>
+    </div>
+
+    <!-- Modal 1: Map, Commander & Difficulty Selector -->
+    <div id="modal-maps" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="maps-modal-title">
+        <div class="modal-card modal-wide">
+            <div class="modal-header">
+                <div>
+                    <h1 id="maps-modal-title" class="modal-title">Komutan, Zorluk &amp; Şehir Seç</h1>
+                    <p class="modal-subtitle">Komutanını ve modunu seç, ardından hazır şehirlerden birini veya dünyanın herhangi bir mahallesini yükle.</p>
+                </div>
+                <button id="btn-close-maps" class="close-x" aria-label="Kapat">✕</button>
+            </div>
+
+            <div class="setup-row">
+                <div class="setup-block">
+                    <div class="section-label">KOMUTAN SINIFI</div>
+                    <div id="commander-grid" class="commander-grid"></div>
+                </div>
+                <div class="setup-block setup-diff">
+                    <div class="section-label">OYUN MODU</div>
+                    <div id="difficulty-grid" class="difficulty-grid"></div>
+                </div>
+            </div>
+
+            <div class="osm-search-box">
+                <div class="section-label">GERÇEK DÜNYA HARİTASI ARA (OPENSTREETMAP)</div>
+                <div class="osm-input-row">
+                    <input type="text" id="osm-search-input" placeholder="Şehir, semt veya yer adı yaz... (örn: Kadıköy İstanbul, Beşiktaş, Taksim, Shibuya)" autocomplete="off" />
+                    <button id="btn-osm-search" class="btn-gold">HARİTADA ARA</button>
+                </div>
+                <div id="osm-status" class="osm-status"></div>
+                <div id="osm-results" class="osm-results"></div>
+            </div>
+
+            <div class="section-label">HAZIR ÇEVRİMDIŞI ŞEHİRLER (ANINDA YÜKLENİR)</div>
+            <div id="preset-grid" class="preset-grid"></div>
+        </div>
+    </div>
+
+    <!-- Modal 2: Victory / Defeat + Roguelite Card Draft -->
+    <div id="modal-outcome" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="outcome-title">
+        <div class="modal-card modal-outcome">
+            <div class="outcome-top">
+                <div id="outcome-rank" class="rank-badge">S</div>
+                <div>
+                    <h2 id="outcome-title" class="modal-title">SALGIN BASTIRILDI!</h2>
+                    <p id="outcome-subtitle" class="modal-subtitle">Şehir temizlendi ve siviller kurtarıldı.</p>
+                </div>
+            </div>
+
+            <div class="outcome-metrics">
+                <div class="metric-box">
+                    <span class="metric-lbl">KURTARILAN SİVİL</span>
+                    <span id="out-saved-pct" class="metric-val mono">0%</span>
+                </div>
+                <div class="metric-box">
+                    <span class="metric-lbl">TEMİZLENEN ZOMBİ</span>
+                    <span id="out-kills" class="metric-val mono">0</span>
+                </div>
+                <div class="metric-box">
+                    <span class="metric-lbl">RUH KRİSTALİ</span>
+                    <span id="out-shards" class="metric-val mono shard-text">+0✧</span>
+                </div>
+                <div class="metric-box">
+                    <span class="metric-lbl">SONRAKİ AŞAMA ALTINI</span>
+                    <span id="out-gold-bonus" class="metric-val mono gold">+0◆</span>
+                </div>
+            </div>
+
+            <div id="draft-section" class="draft-section hidden">
+                <div class="section-label">ROGUELİTE YADİGAR SEÇ (3'TEN 1 SEÇ)</div>
+                <div id="draft-cards" class="draft-cards"></div>
+            </div>
+
+            <div class="outcome-actions">
+                <button id="btn-outcome-talents" class="btn-outline">✧ Yetenek Ağacı</button>
+                <button id="btn-outcome-retry" class="btn-outline">Planı Düzenle &amp; Tekrar</button>
+                <button id="btn-outcome-newmap" class="btn-outline">Başka Şehir</button>
+                <button id="btn-outcome-next" class="btn-gold hidden">Sonraki Aşamaya Geç →</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 3: Persistent Soul Shard Meta-Progression Talent Tree -->
+    <div id="modal-talents" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="talents-title">
+        <div class="modal-card modal-wide">
+            <div class="modal-header">
+                <div>
+                    <h2 id="talents-title" class="modal-title">Ruh Kristali Yetenek Ağacı (Kalıcı)</h2>
+                    <p class="modal-subtitle">Her oyun sonunda kazandığın Ruh Kristalleri (✧) ile tüm run'larda geçerli kalıcı güçlendirmeler aç.</p>
+                </div>
+                <div class="modal-header-right">
+                    <div class="resource-pill shard-pill-lg">
+                        <span class="res-icon">✧</span>
+                        <span id="talents-shard-balance" class="res-val mono">40</span>
+                    </div>
+                    <button id="btn-close-talents" class="close-x" aria-label="Kapat">✕</button>
+                </div>
+            </div>
+
+            <div id="talents-grid" class="talents-grid"></div>
+        </div>
+    </div>
+
+    <!-- Modal 4: Scenario Editor JSON Import/Export -->
+    <div id="modal-json" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="json-title">
+        <div class="modal-card modal-compact">
+            <div class="modal-header">
+                <h2 id="json-title" class="modal-title">Senaryo JSON Dışa / İçe Aktar</h2>
+                <button id="btn-close-json" class="close-x" aria-label="Kapat">✕</button>
+            </div>
+            <textarea id="scenario-json-area" class="json-textarea" rows="9" placeholder="Senaryo JSON verisini buraya yapıştır veya kopyala..."></textarea>
+            <div class="outcome-actions" style="margin-top: 12px;">
+                <button id="btn-copy-json" class="btn-outline">Kopyala</button>
+                <button id="btn-import-json" class="btn-gold">JSON Senaryoyu Yükle</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal 5: Quick Controls / Help -->
+    <div id="modal-help" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="help-title">
+        <div class="modal-card modal-compact">
+            <div class="modal-header">
+                <h2 id="help-title" class="modal-title">Nasıl Oynanır?</h2>
+                <button id="btn-close-help" class="close-x" aria-label="Kapat">✕</button>
+            </div>
+            <ul class="help-list">
+                <li><strong>1. Yapı &amp; Tahliye:</strong> <code>Q</code> Sığınak, <code>E</code> Rünik Duvar, <code>R</code> Kutsal Kapı, <code>G</code> Rünik Mayın, <code>T</code> Zırhlı Tahliye Konvoyu (sıkışan sivilleri toplayıp Sığınağa taşır!).</li>
+                <li><strong>2. Kuleler &amp; Kombolar:</strong> <code>1</code> Okçu, <code>2</code> Ateş, <code>3</code> Buz, <code>5</code> Yıldırım Kulesi, <code>6</code> Kutsal Mancınık, <code>4</code> Şövalyeler. <em>Buz + Ateş = Buz Kırılması Patlaması</em>, <em>Buz + Yıldırım = İletkenlik Kombo!</em></li>
+                <li><strong>3. Yükseltme &amp; Dinamik Mutasyon:</strong> <code>ESC</code> ile garnizonlu binaya tıkla ve Sv.3 Usta yap. Beslenen/duvar döven zombiler <strong>Gölge Avcısı, Kan Azmanı, Veba Anası</strong>'na evrimleşir!</li>
+                <li><strong>4. Savaş Büyüleri &amp; Köprü Yıkma:</strong> <code>Z</code> Ejderha, <code>C</code> Buz Fırtınası, <code>B</code> Kutsal Kalkan, <code>V</code> Meteor (köprüleri yıkıp adaları karantinaya alabilir!).</li>
+                <li><strong>5. Kalıcı Yetenekler &amp; Editör:</strong> Üst bardan <code>✧ Yetenek</code> ağacını açabilir veya <code>✎ Editör</code> ile kendi salgın haritanı tasarlayabilirsin.</li>
+            </ul>
+            <div class="outcome-actions">
+                <button id="btn-help-ok" class="btn-gold">Anlaşıldı, Haritaya Dön</button>
+            </div>
+        </div>
+    </div>
+
+    <script type="module" src="js/main.js"></script>
+</body>
+</html>
